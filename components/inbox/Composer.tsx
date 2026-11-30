@@ -13,6 +13,7 @@ import { PaperPlaneTilt } from "@/lib/ui/icons";
 import { Button } from "@/components/ui/button";
 import { AttachMenu } from "@/components/inbox/composer/AttachMenu";
 import { AttachmentPreviewDialog } from "@/components/inbox/composer/AttachmentPreviewDialog";
+import { CatalogLinkDialog } from "@/components/inbox/composer/CatalogLinkDialog";
 import { ContactPickerDialog } from "@/components/inbox/composer/ContactPickerDialog";
 import { AudioRecorder } from "@/components/inbox/composer/AudioRecorder";
 import { ReplyReviewPanel } from "@/components/inbox/composer/ReplyReviewPanel";
@@ -143,6 +144,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
    */
   const [pendingEm, setPendingEm] = useState<"reply" | "note">("reply");
   const [contactPickerOpen, setContactPickerOpen] = useState(false);
+  const [catalogoAberto, setCatalogoAberto] = useState(false);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const [mode, setMode] = useState<"reply" | "note">(initialMode);
   /**
@@ -514,6 +516,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
             disabled={respostaBarrada}
             onPick={escolherArquivo}
             onPickContact={mode === "reply" ? () => setContactPickerOpen(true) : undefined}
+            onPickCatalog={mode === "reply" ? () => setCatalogoAberto(true) : undefined}
           />
           <EmojiButton
             disabled={isDisabled}
@@ -649,6 +652,17 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
             // toast já disparado pelo onError de useUploadMedia; dialog fica aberto p/ retry
             return;
           }
+        }}
+      />
+      <CatalogLinkDialog
+        open={catalogoAberto}
+        onOpenChange={setCatalogoAberto}
+        onPick={(inserido) => {
+          setText((atual) => (atual.trim() ? `${atual}\n${inserido}` : inserido));
+          requestAnimationFrame(() => {
+            taRef.current?.focus();
+            autoresize();
+          });
         }}
       />
       <ContactPickerDialog

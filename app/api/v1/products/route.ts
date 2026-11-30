@@ -21,6 +21,7 @@ import {
   paginaPedida,
   PRODUTOS_POR_PAGINA,
 } from "@/lib/catalogo/busca-da-tela";
+import { comQuantidadeDasVariantes } from "@/lib/catalogo/variacoes";
 import { moedaDaOrganizacao } from "@/lib/catalogo/moeda-da-org";
 import { COLUNAS_DO_PRODUTO, produtoCreateSchema } from "@/lib/schemas/produtos";
 import { createClient } from "@/lib/supabase/server";
@@ -117,7 +118,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   const moeda = await moedaDaOrganizacao(supabase, authz.org.orgId);
   const { data, error } = await supabase
     .from("catalog_products")
-    .insert({ ...parsed.data, moeda, organization_id: authz.org.orgId, origem: "manual" })
+    .insert({ ...comQuantidadeDasVariantes(parsed.data), moeda, organization_id: authz.org.orgId, origem: "manual" })
     .select(COLUNAS_DO_PRODUTO)
     .single();
 

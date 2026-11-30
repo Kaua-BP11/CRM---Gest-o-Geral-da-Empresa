@@ -30,6 +30,8 @@ function tela(buscaInicial: string) {
       pagina={1}
       porPagina={50}
       buscaInicial={buscaInicial}
+      categoriaInicial=""
+      categorias={[]}
       urlsDasFotos={{}}
       podeEditar={false}
       textos={TEXTOS}

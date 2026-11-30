@@ -92,10 +92,17 @@ export function ultimaPagina(total: number, porPagina = PRODUTOS_POR_PAGINA): nu
   return Math.max(1, Math.ceil(total / porPagina));
 }
 
-/** A query string da tela: busca vazia e página 1 ficam de fora. */
-export function queryDaTela(busca: string, pagina: number): string {
+/**
+ * O valor de `?categoria=` que pede os produtos SEM categoria. Não é uma
+ * categoria possível de digitar por engano: ninguém cadastra com sublinhados.
+ */
+export const SEM_CATEGORIA = "__sem__";
+
+/** A query string da tela: busca vazia, categoria "todas" e página 1 ficam de fora. */
+export function queryDaTela(busca: string, pagina: number, categoria = ""): string {
   const qs = new URLSearchParams();
   if (busca.trim() !== "") qs.set("busca", busca.trim());
+  if (categoria !== "") qs.set("categoria", categoria);
   if (pagina > 1) qs.set("pagina", String(pagina));
   const s = qs.toString();
   return s ? `?${s}` : "";

@@ -13,7 +13,18 @@ import { z } from "zod";
 
 import type { McpToolDefinition } from "../types";
 import { buscarComRelaxamento } from "@/lib/catalogo/busca";
+import {
+  estoqueParaResumo,
+  disponiveisParaResumo,
+  fotosParaResumo,
+  lerEstoqueVariantes,
+  lerVariacoes,
+  variacoesParaResumo,
+} from "@/lib/catalogo/variacoes";
+import { casarCategoria, linkDoCatalogo } from "@/lib/catalogo/publico";
+import { env } from "@/lib/env";
 import { formatCents } from "@/lib/money";
+import { linkCondicionalSchema } from "@/lib/schemas/produtos";
 
 // ---------------------------------------------------------------------------
 // pedidos de um cliente
@@ -197,7 +208,26 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
     "tem — diga que vai confirmar com a equipe. Em qualquer caso, não invente preço e nunca " +
     "invente um valor que você lembra. " +
     "Produto com `fotos` tem foto cadastrada: ao apresentá-lo, passe o `codigo` dele em " +
-    "`produto_codigo` no send_message, e a foto vai junto com o texto.",
+    "`produto_codigo` no send_message, e a foto vai junto com o texto. " +
+    "Produto com `variacoes` (ex.: 'Cor: Preta, Rosé · Tamanho: P, M, G') tem essas opções: pergunte " +
+    "a cor e o tamanho que a pessoa quer, e não ofereça opção que não está na lista. O preço é o mesmo " +
+    "para todas. " +
+    "Produto com `variacoes_disponiveis` (ex.: 'Preta / M (2) · Rosé / P (1)') lista as ÚNICAS " +
+    "combinações de cor e tamanho com estoque, com a quantidade: só ofereça essas; combinação que não " +
+    "está ali está esgotada (`estoque_por_variacao` traz todas, inclusive as zeradas). " +
+    "Produto com `fotos_por_variacao` (ex.: 'Preta / M · Rosé') tem foto própria dessas combinações: " +
+    "quando a pessoa pedir ou escolher uma cor/tamanho, passe no send_message o `produto_codigo` E " +
+    "`variacao` com a combinação (ex.: 'Preta / M', ou só 'Preta') — vai só a foto dela. " +
+    "Produto com `link_pagamento` tem link de pagamento da loja: quando a pessoa decidir comprar " +
+    "aquele produto, mande o link EXATAMENTE como veio, sem encurtar nem montar outro. Sem esse " +
+    "campo, não invente link — diga que a equipe envia a forma de pagamento. Nunca confirme que um " +
+    "pagamento foi feito: quem confirma é a equipe, no meio de pagamento. " +
+    "Produto com `links_condicionais` tem links extras, cada um com `quando_enviar` (regra escrita " +
+    "pela loja). Nesse caso, ANTES de mandar qualquer link, confirme com a pessoa a informação que " +
+    "as regras pedem (ex.: cidade/localidade de entrega) — não mande o link principal antes disso. " +
+    "Depois mande UM link só: o do link condicional cuja `quando_enviar` se aplica (ele SUBSTITUI o " +
+    "`link_pagamento`); se nenhuma se aplica, o `link_pagamento`. Nunca mande os dois, nunca escolha " +
+    "por palpite: na dúvida, pergunte.",
   inputSchema: produtosInputShape,
   category: "read",
   requiresRole: "agent",
@@ -245,7 +275,7 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
       const { data: lote, error, count } = await ctx.supabase
         .from("catalog_products")
         .select(
-          "id, codigo, nome, descricao, marca, categoria, preco_cents, moeda, controla_estoque, quantidade, ativo, fotos",
+          "id, codigo, nome, descricao, marca, categoria, preco_cents, moeda, controla_estoque, quantidade, ativo, fotos, variacoes, estoque_variantes, link_pagamento, links_condicionais",
           { count: "exact" },
         )
         .eq("organization_id", ctx.organizationId)
@@ -289,6 +319,10 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
       controla_estoque: boolean;
       quantidade: number;
       fotos: string[] | null;
+      variacoes: unknown;
+      estoque_variantes: unknown;
+      link_pagamento: string | null;
+      links_condicionais: unknown;
     };
 
     const { achados, ignorados } = buscarComRelaxamento((data ?? []) as Linha[], input.termo);
@@ -348,19 +382,46 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
     const mensagem = avisosDaBusca({ empate, ignorados });
 
     return {
-      produtos: topo.map(({ produto }) => ({
-        codigo: produto.codigo,
-        nome: produto.nome,
-        preco: formatCents(produto.preco_cents, produto.moeda),
-        preco_cents: produto.preco_cents,
-        ...(produto.marca ? { marca: produto.marca } : {}),
-        ...(produto.descricao ? { descricao: produto.descricao } : {}),
-        disponivel: !produto.controla_estoque || produto.quantidade > 0,
-        // Quantas fotos, e não quais: o caminho é vocabulário interno e a URL
-        // assinada expira. Quem manda a foto é o `send_message` do agente, com
-        // `produto_codigo` — ele acha as fotos pelo código (migration 0390).
-        ...(produto.fotos && produto.fotos.length > 0 ? { fotos: produto.fotos.length } : {}),
-      })),
+      produtos: topo.map(({ produto }) => {
+        const listaDeVariacoes = lerVariacoes(produto.variacoes);
+        const variacoes = variacoesParaResumo(listaDeVariacoes);
+        const combinacoesDoProduto = lerEstoqueVariantes(produto.estoque_variantes);
+        const estoquePorVariacao = produto.controla_estoque
+          ? estoqueParaResumo(listaDeVariacoes, combinacoesDoProduto)
+          : "";
+        const disponiveis = produto.controla_estoque
+          ? disponiveisParaResumo(listaDeVariacoes, combinacoesDoProduto)
+          : "";
+        const fotosPorVariacao =
+          produto.fotos && produto.fotos.length > 0 ? fotosParaResumo(listaDeVariacoes, combinacoesDoProduto) : "";
+        return {
+          codigo: produto.codigo,
+          nome: produto.nome,
+          preco: formatCents(produto.preco_cents, produto.moeda),
+          preco_cents: produto.preco_cents,
+          ...(produto.marca ? { marca: produto.marca } : {}),
+          ...(produto.categoria ? { categoria: produto.categoria } : {}),
+          ...(produto.descricao ? { descricao: produto.descricao } : {}),
+          disponivel: !produto.controla_estoque || produto.quantidade > 0,
+          // Quantas fotos, e não quais: o caminho é vocabulário interno e a URL
+          // assinada expira. Quem manda a foto é o `send_message` do agente, com
+          // `produto_codigo` — ele acha as fotos pelo código (migration 0390).
+          ...(produto.fotos && produto.fotos.length > 0 ? { fotos: produto.fotos.length } : {}),
+          // Uma linha legível, não o jsonb: o formato mora em `lib/catalogo/variacoes.ts`.
+          ...(variacoes ? { variacoes } : {}),
+          // Quantas há de cada combinação ("preta / 40: 2"): é o que impede o
+          // agente de oferecer a cor que acabou só porque o total é > 0.
+          ...(estoquePorVariacao ? { estoque_por_variacao: estoquePorVariacao } : {}),
+          // Só as combinações com estoque: o agente não precisa filtrar zero.
+          ...(estoquePorVariacao ? { variacoes_disponiveis: disponiveis || "nenhuma — todas esgotadas" } : {}),
+          // Quais combinações têm foto própria — o send_message manda só ela com `variacao`.
+          ...(fotosPorVariacao ? { fotos_por_variacao: fotosPorVariacao } : {}),
+          // O link que a loja colou na tela (migration 0580) — o agente o repassa, nunca o monta.
+          ...(produto.link_pagamento ? { link_pagamento: produto.link_pagamento } : {}),
+          // Links extras (0582): o agente manda UM deles no lugar do principal quando a regra se aplica.
+          ...linksCondicionaisParaAgente(produto.links_condicionais),
+        };
+      }),
       empate,
       // Relaxamento é o irmão do empate: nos dois a busca sabe que a resposta
       // NÃO é exatamente o que foi pedido, e nos dois quem decide é a pessoa.
@@ -369,5 +430,174 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
       ...(ignorados.length > 0 ? { numeros_ignorados: ignorados } : {}),
       ...(mensagem ? { mensagem } : {}),
     };
+  },
+};
+
+/**
+ * `links_condicionais` (jsonb, 0582) → o que o agente lê. Item malformado é
+ * descartado em silêncio: link quebrado nunca chega ao cliente.
+ */
+export function linksCondicionaisParaAgente(
+  bruto: unknown,
+): { links_condicionais?: { nome: string; link: string; quando_enviar: string }[] } {
+  if (!Array.isArray(bruto)) return {};
+  const links = bruto.flatMap((item) => {
+    const lido = linkCondicionalSchema.safeParse(item);
+    return lido.success ? [{ nome: lido.data.nome, link: lido.data.link, quando_enviar: lido.data.condicao }] : [];
+  });
+  return links.length > 0 ? { links_condicionais: links } : {};
+}
+
+// ---------------------------------------------------------------------------
+// link do catálogo público
+// ---------------------------------------------------------------------------
+
+const linkDoCatalogoInputShape = {
+  produto_codigo: z
+    .string()
+    .trim()
+    .max(80)
+    .optional()
+    .describe(
+      "o `codigo` de UM produto (o mesmo do crm_search_products), quando a pessoa quer saber mais " +
+        "daquele produto: o link abre só ele, com as cores e tamanhos. Vence `categoria`.",
+    ),
+  categoria: z
+    .string()
+    .trim()
+    .max(80)
+    .optional()
+    .describe(
+      "uma categoria da loja (ex.: 'Macacão'), quando a pessoa quer ver só aquele tipo de produto: " +
+        "o link abre só essa categoria. Omita as duas para o catálogo inteiro.",
+    ),
+  cliente_pediu: z
+    .boolean()
+    .optional()
+    .describe(
+      "true quando a PESSOA pediu para ver mais, saber mais detalhes, ver o catálogo ou as opções. " +
+        "false/omitido quando é você que quer oferecer o link por conta própria.",
+    ),
+};
+
+/** Fotos que a loja precisa ter mandado na conversa antes de oferecer o link sem a pessoa pedir. */
+export const FOTOS_ANTES_DO_LINK = 2;
+
+/**
+ * O link da vitrine pública (`/catalogo/<slug>`): a loja inteira, SÓ uma
+ * categoria, ou SÓ um produto com as variações dele.
+ *
+ * O agente nunca monta este link: ele sai daqui, com o domínio da instalação e
+ * o slug da organização do TOKEN (nunca do input). Categoria ou produto que a
+ * loja não tem não vira link vazio — volta o que existe.
+ *
+ * Regra da loja: o link só sai por iniciativa do agente depois de pelo menos
+ * {@link FOTOS_ANTES_DO_LINK} fotos já enviadas ao contato; quando a pessoa
+ * PEDE para ver ou saber mais, sai na hora.
+ */
+export const crmCatalogLink: McpToolDefinition<typeof linkDoCatalogoInputShape> = {
+  name: "crm_catalog_link",
+  description:
+    "Devolve o LINK DO CATÁLOGO da loja — uma página com fotos, preços, cores e tamanhos, que abre no " +
+    "celular sem login e onde a pessoa já faz o pedido. Três recortes: (1) UM produto — passe " +
+    "`produto_codigo` quando a pessoa quer saber mais daquele produto; (2) UMA categoria — passe " +
+    "`categoria` quando ela quer ver um tipo (ex.: só os macacões); (3) a loja inteira — sem os dois, " +
+    "quando ela quer ver tudo ou 'o que vocês têm'. QUANDO mandar: se a pessoa PEDIU para ver mais / " +
+    "saber mais / ver o catálogo, passe `cliente_pediu: true` e mande o link do recorte do pedido. Por " +
+    "conta própria, só depois de já ter mandado 2 fotos na conversa — se voltar `ainda_nao`, NÃO mande " +
+    "link e siga mostrando os produtos. Mande o `link` EXATAMENTE como veio, sem encurtar nem montar " +
+    "outro. Se voltar `categoria_inexistente` ou `produto_inexistente`, use o que a resposta oferece.",
+  inputSchema: linkDoCatalogoInputShape,
+  category: "read",
+  requiresRole: "agent",
+  requiresScope: "mcp:read",
+  handler: async (input, ctx) => {
+    const [{ data: org, error: erroOrg }, { data: linhas, error }] = await Promise.all([
+      ctx.supabase.from("organizations").select("slug").eq("id", ctx.organizationId).maybeSingle(),
+      ctx.supabase
+        .from("catalog_products")
+        .select("id, codigo, nome, categoria")
+        .eq("organization_id", ctx.organizationId)
+        .eq("ativo", true)
+        .limit(1000),
+    ]);
+    if (erroOrg) throw new Error(`link_do_catalogo_falhou: ${erroOrg.message}`);
+    if (error) throw new Error(`link_do_catalogo_falhou: ${error.message}`);
+    const slug = (org as { slug?: string | null } | null)?.slug ?? null;
+    const produtos = (linhas ?? []) as { id: string; codigo: string; nome: string; categoria: string | null }[];
+    if (!slug || produtos.length === 0) {
+      return {
+        link: null,
+        mensagem:
+          "a loja ainda não tem produtos ativos no catálogo — não mande link; diga que a equipe envia as opções.",
+      };
+    }
+
+    // A regra das fotos: sem pedido da pessoa, só depois de 2 fotos mandadas a ela.
+    if (input.cliente_pediu !== true) {
+      let fotos = 0;
+      if (ctx.contatoDoTurno) {
+        const { count } = await ctx.supabase
+          .from("messages")
+          .select("id", { count: "exact", head: true })
+          .eq("organization_id", ctx.organizationId)
+          .eq("contact_id", ctx.contatoDoTurno)
+          .eq("direction", "outbound")
+          .eq("type", "image")
+          .gte("created_at", new Date(Date.now() - 30 * 86_400_000).toISOString());
+        fotos = count ?? 0;
+      }
+      if (fotos < FOTOS_ANTES_DO_LINK) {
+        return {
+          link: null,
+          ainda_nao: true,
+          fotos_ja_enviadas: fotos,
+          mensagem:
+            `ainda não mande o link: só depois de ${FOTOS_ANTES_DO_LINK} fotos enviadas na conversa ` +
+            "(ou se a pessoa pedir para ver mais). Siga apresentando os produtos com foto.",
+        };
+      }
+    }
+
+    const categorias = [
+      ...new Set(produtos.flatMap((l) => ((l.categoria ?? "").trim() ? [(l.categoria ?? "").trim()] : []))),
+    ].sort((a, b) => a.localeCompare(b, "pt-BR"));
+    const inteiro = linkDoCatalogo(env.NEXT_PUBLIC_APP_URL, slug);
+
+    const codigo = (input.produto_codigo ?? "").trim();
+    if (codigo !== "") {
+      const achado =
+        produtos.find((p) => p.codigo === codigo) ??
+        produtos.find((p) => p.codigo.toLowerCase() === codigo.toLowerCase());
+      if (!achado) {
+        return {
+          link: null,
+          produto_inexistente: codigo,
+          link_do_catalogo_inteiro: inteiro,
+          mensagem: "nenhum produto ativo com esse código. Busque de novo no crm_search_products ou mande o catálogo inteiro.",
+        };
+      }
+      return {
+        link: linkDoCatalogo(env.NEXT_PUBLIC_APP_URL, slug, { produtoId: achado.id }),
+        recorte: "produto",
+        produto: achado.nome,
+      };
+    }
+
+    const pedida = (input.categoria ?? "").trim();
+    if (pedida !== "") {
+      const casada = casarCategoria(pedida, categorias);
+      if (!casada) {
+        return {
+          link: null,
+          categoria_inexistente: pedida,
+          categorias,
+          link_do_catalogo_inteiro: inteiro,
+          mensagem: "a loja não tem essa categoria. Ofereça uma das `categorias` ou o catálogo inteiro.",
+        };
+      }
+      return { link: linkDoCatalogo(env.NEXT_PUBLIC_APP_URL, slug, casada), recorte: "categoria", categoria: casada };
+    }
+    return { link: inteiro, recorte: "loja_inteira", categorias };
   },
 };

@@ -57,6 +57,10 @@ function produto(over: Partial<Produto> = {}): Produto {
     origem: "manual",
     imagem_url: null,
     fotos: [],
+    variacoes: [],
+    estoque_variantes: [],
+    link_pagamento: null,
+    links_condicionais: [],
     updated_at: "2026-09-03T00:00:00.000Z",
     ...over,
   };
@@ -72,6 +76,8 @@ function montar(itens: Produto[]) {
       pagina={1}
       porPagina={50}
       buscaInicial=""
+      categoriaInicial=""
+      categorias={[]}
       urlsDasFotos={{}}
       podeEditar={false}
       textos={TEXTOS}

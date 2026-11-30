@@ -54,6 +54,10 @@ function produto(over: Partial<Produto> = {}): Produto {
     origem: "manual",
     imagem_url: null,
     fotos: [],
+    variacoes: [],
+    estoque_variantes: [],
+    link_pagamento: null,
+    links_condicionais: [],
     updated_at: "2026-09-03T00:00:00.000Z",
     ...over,
   };
@@ -67,6 +71,8 @@ function tela(produtos: Produto[], podeEditar = true) {
       pagina={1}
       porPagina={produtos.length}
       buscaInicial=""
+      categoriaInicial=""
+      categorias={[]}
       urlsDasFotos={{}}
       podeEditar={podeEditar}
       textos={TEXTOS}
@@ -104,6 +110,86 @@ describe("o corpo do PATCH leva só o que mudou", () => {
     const p = produto({ categoria: "Celular" });
     const rascunho = { ...rascunhoDaEdicao(p), categoria: "" };
     expect(corpoDaEdicao(rascunho, p, semIdioma)).toEqual({ corpo: { categoria: "" } });
+  });
+
+  it("variações iguais às da linha não entram; mudadas entram inteiras", () => {
+    const p = produto({ variacoes: [{ nome: "Modelo", opcoes: ["2024", "2025"] }] });
+    expect(corpoDaEdicao(rascunhoDaEdicao(p), p, semIdioma)).toEqual({ corpo: {} });
+
+    const rascunho = {
+      ...rascunhoDaEdicao(p),
+      variacoes: [
+        { nome: "Modelo", opcoes: [{ nome: "2024", cor: "", foto: "" }, { nome: "2025", cor: "", foto: "" }, { nome: "2026", cor: "", foto: "" }] },
+        { nome: "Cor", opcoes: [{ nome: "azul", cor: "", foto: "" }] },
+      ],
+    };
+    expect(corpoDaEdicao(rascunho, p, semIdioma)).toEqual({
+      corpo: {
+        variacoes: [
+          { nome: "Modelo", opcoes: ["2024", "2025", "2026"] },
+          { nome: "Cor", opcoes: ["azul"] },
+        ],
+      },
+    });
+  });
+
+  it("estoque por cor: grava cada combinação e a quantidade vira a soma", () => {
+    const p = produto({ controla_estoque: true, quantidade: 0 });
+    const rascunho = {
+      ...rascunhoDaEdicao(p),
+      variacoes: [{ nome: "Cor", opcoes: [{ nome: "preta", cor: "", foto: "" }, { nome: "vermelha", cor: "", foto: "" }] }],
+      estoque: { preta: "2", vermelha: "3" },
+    };
+    expect(corpoDaEdicao(rascunho, p, semIdioma)).toEqual({
+      corpo: {
+        quantidade: 5,
+        variacoes: [{ nome: "Cor", opcoes: ["preta", "vermelha"] }],
+        estoque_variantes: [
+          { opcoes: ["preta"], quantidade: 2 },
+          { opcoes: ["vermelha"], quantidade: 3 },
+        ],
+      },
+    });
+  });
+
+  it("Cores ou Tamanhos vazios são ignorados — o editor simples sempre mostra os dois", () => {
+    const p = produto();
+    const rascunho = { ...rascunhoDaEdicao(p), variacoes: [{ nome: "Cor", opcoes: [] }] };
+    expect(corpoDaEdicao(rascunho, p, semIdioma)).toEqual({ corpo: {} });
+  });
+
+  it("foto de uma combinação grava as combinações mesmo sem controlar estoque", () => {
+    const p = produto({ controla_estoque: false, variacoes: [{ nome: "Cor", opcoes: ["Preta", "Rosé"] }] });
+    const rascunho = { ...rascunhoDaEdicao(p), fotos_variacoes: { "rosé": "f.jpg" } };
+    expect(corpoDaEdicao(rascunho, p, semIdioma).corpo).toEqual({
+      variacoes: [{ nome: "Cor", opcoes: ["Preta", "Rosé"], fotos: { Rosé: "f.jpg" } }],
+      estoque_variantes: [
+        { opcoes: ["Preta"], quantidade: 0 },
+        { opcoes: ["Rosé"], quantidade: 0, foto: "f.jpg" },
+      ],
+    });
+  });
+});
+
+describe("link de pagamento", () => {
+  it("colar o link grava só ele; apagar manda null", () => {
+    const p = produto();
+    const comLink = { ...rascunhoDaEdicao(p), link_pagamento: " https://mpago.la/2xYz " };
+    expect(corpoDaEdicao(comLink, p, semIdioma)).toEqual({ corpo: { link_pagamento: "https://mpago.la/2xYz" } });
+
+    const salvo = produto({ link_pagamento: "https://mpago.la/2xYz" });
+    expect(corpoDaEdicao(rascunhoDaEdicao(salvo), salvo, semIdioma)).toEqual({ corpo: {} });
+    const apagado = { ...rascunhoDaEdicao(salvo), link_pagamento: "" };
+    expect(corpoDaEdicao(apagado, salvo, semIdioma)).toEqual({ corpo: { link_pagamento: null } });
+  });
+
+  it("link sem https é recusado antes do servidor — vai ao cliente em nome da loja", () => {
+    const p = produto();
+    for (const ruim of ["http://mpago.la/2xYz", "mpago.la/2xYz", "javascript:alert(1)", "https://com espaço"]) {
+      const { corpo, erro } = corpoDaEdicao({ ...rascunhoDaEdicao(p), link_pagamento: ruim }, p, semIdioma);
+      expect(corpo).toEqual({});
+      expect(erro).toBe("Link de pagamento inválido. Cole o link completo, começando com https://");
+    }
   });
 });
 
@@ -183,5 +269,34 @@ describe("o botão Editar", () => {
     await waitFor(() =>
       expect(apiClient.patch).toHaveBeenCalledWith("/api/v1/products/p550", { preco_cents: 1000 }),
     );
+  });
+});
+
+describe("links condicionais (0582)", () => {
+  it("grava só quando muda, ignora linha em branco e recusa linha pela metade", () => {
+    const p = produto();
+    const base = rascunhoDaEdicao(p);
+    expect(corpoDaEdicao({ ...base, links_condicionais: [{ nome: "", link: "", condicao: "" }] }, p, semIdioma)).toEqual({
+      corpo: {},
+    });
+
+    const novo = { nome: " Com frete ", link: " https://mpago.la/f ", condicao: " fora de Cuité " };
+    expect(corpoDaEdicao({ ...base, links_condicionais: [novo] }, p, semIdioma)).toEqual({
+      corpo: { links_condicionais: [{ nome: "Com frete", link: "https://mpago.la/f", condicao: "fora de Cuité" }] },
+    });
+
+    const salvo = produto({ links_condicionais: [{ nome: "Com frete", link: "https://mpago.la/f", condicao: "fora" }] });
+    expect(corpoDaEdicao(rascunhoDaEdicao(salvo), salvo, semIdioma)).toEqual({ corpo: {} });
+    expect(corpoDaEdicao({ ...rascunhoDaEdicao(salvo), links_condicionais: [] }, salvo, semIdioma)).toEqual({
+      corpo: { links_condicionais: [] },
+    });
+
+    for (const ruim of [
+      { nome: "", link: "https://a.b", condicao: "x" },
+      { nome: "A", link: "http://a.b", condicao: "x" },
+      { nome: "A", link: "https://a.b", condicao: "  " },
+    ]) {
+      expect(corpoDaEdicao({ ...base, links_condicionais: [ruim] }, p, semIdioma).erro).toBeTruthy();
+    }
   });
 });

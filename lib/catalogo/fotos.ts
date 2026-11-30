@@ -9,8 +9,8 @@
 
 export const BUCKET_DAS_FOTOS = "catalog-photos";
 
-/** O mesmo `cardinality(fotos) <= 5` do CHECK da 0390. */
-export const MAXIMO_DE_FOTOS = 5;
+/** O mesmo `cardinality(fotos) <= 10` do CHECK da 0579 (era 5 na 0390). */
+export const MAXIMO_DE_FOTOS = 10;
 
 /** 5 MB: o `file_size_limit` do bucket, e o teto de imagem do WhatsApp oficial. */
 export const TAMANHO_MAXIMO_DA_FOTO = 5 * 1024 * 1024;

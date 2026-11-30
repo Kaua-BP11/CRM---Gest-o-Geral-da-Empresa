@@ -686,6 +686,11 @@ export const AUDIT_ACTIONS = [
 
   // O catálogo da loja (migration 0204). Preço de venda é dado que a equipe
   // disputa — quem mudou e quando precisa ficar registrado.
+  // Mensagens agendadas (migration 0581): texto/produtos para grupos ou contatos.
+  "scheduled_message.created",
+  "scheduled_message.updated",
+  "scheduled_message.deleted",
+  "scheduled_message.round_run",
   "catalog_product.created",
   "catalog_product.updated",
   "catalog_product.deleted",
@@ -693,6 +698,8 @@ export const AUDIT_ACTIONS = [
   // As fotos do produto (migration 0390): subir uma, e reordenar/remover.
   "catalog_product.photo_added",
   "catalog_product.photos_updated",
+  // Pedido feito pelo comprador na vitrine pública (/catalogo/<loja>), sem login.
+  "catalog_order.created",
 
   // As tarefas do CRM (migration 0210). Tarefa é combinado de trabalho entre
   // pessoas do time — quem a criou, quem mudou o prazo e quem a apagou é

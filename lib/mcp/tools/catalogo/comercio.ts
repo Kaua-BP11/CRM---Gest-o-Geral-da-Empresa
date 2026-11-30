@@ -28,6 +28,16 @@ export const TOOLS_COMERCIO = declararTools([
     pacotes: ["vender", "atender"],
   },
   {
+    name: "crm_catalog_link",
+    category: "read",
+    rotulo: "Enviar o link do catálogo",
+    explicacao:
+      "Pega o link da página pública da loja, com fotos, preços, cores e tamanhos — a loja inteira, só uma categoria ou só um produto — para o assistente mandar quando o cliente pedir para ver mais, ou depois de já ter mostrado 2 fotos.",
+    oQueToca: "Catálogo da loja",
+    risco: "seguro",
+    pacotes: ["reter"],
+  },
+  {
     name: "crm_draft_proposal",
     category: "write",
     rotulo: "Rascunhar proposta comercial",

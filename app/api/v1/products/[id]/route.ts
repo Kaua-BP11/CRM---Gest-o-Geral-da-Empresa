@@ -14,6 +14,7 @@ import { audit } from "@/lib/audit";
 import { fail, ok } from "@/lib/api/wrappers";
 import { requireRole } from "@/lib/auth/require-role";
 import { apagarDoBucket } from "@/lib/catalogo/fotos-no-bucket";
+import { comQuantidadeDasVariantes } from "@/lib/catalogo/variacoes";
 import { COLUNAS_DO_PRODUTO, produtoPatchSchema } from "@/lib/schemas/produtos";
 import { createClient } from "@/lib/supabase/server";
 import { traduzir } from "@/lib/i18n/dicionario";
@@ -47,7 +48,7 @@ export async function PATCH(
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("catalog_products")
-    .update(parsed.data)
+    .update(comQuantidadeDasVariantes(parsed.data))
     .eq("organization_id", authz.org.orgId)
     .eq("id", id)
     .select(COLUNAS_DO_PRODUTO)

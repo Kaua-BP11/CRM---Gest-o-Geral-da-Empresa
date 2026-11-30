@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+import {
+  estoqueVariantesSchema,
+  variacoesSchema,
+  type EstoqueVariante,
+  type Variacao,
+} from "@/lib/catalogo/variacoes";
+
 /**
  * O CONTRATO DO CATÁLOGO — um só, lido pela tela E pela rota.
  *
@@ -91,6 +98,28 @@ const codigo = z
 
 const nome = z.string().trim().min(2, "o nome precisa de ao menos 2 letras").max(200);
 
+/** Um link de pagamento extra, com a condição em que substitui o principal (0582). */
+export const linkCondicionalSchema = z.object({
+  nome: z.string().trim().min(1, "dê um nome ao link").max(60),
+  link: z
+    .string()
+    .trim()
+    .max(2000)
+    .regex(/^https:\/\/\S+$/i, "o link precisa começar com https://"),
+  condicao: z.string().trim().min(1, "escreva quando este link deve ser enviado").max(300),
+  /**
+   * A REGRA DE CIDADE (opcional, sem migration: mora no mesmo jsonb da 0582).
+   * Com cidades, a vitrine pública decide SOZINHA pelo endereço que o comprador
+   * digitou: `fora` ausente/false = "use este link quando a cidade for uma
+   * destas"; `fora: true` = "quando NÃO for nenhuma destas". Sem cidades, o
+   * link continua só com a condição em texto (a IA lê; a vitrine pergunta).
+   */
+  cidades: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+  fora: z.boolean().optional(),
+});
+export const linksCondicionaisSchema = z.array(linkCondicionalSchema).max(10);
+export type LinkCondicional = z.infer<typeof linkCondicionalSchema>;
+
 export const produtoCreateSchema = z.object({
   codigo,
   nome,
@@ -116,6 +145,30 @@ export const produtoCreateSchema = z.object({
   quantidade: z.number().int().min(0).default(0),
   ativo: z.boolean().default(true),
   imagem_url: z.string().trim().url().max(2000).optional(),
+  /** "Modelo: 2024, 2025", "Cor: azul, preta" — formato em `lib/catalogo/variacoes.ts` (0579). */
+  variacoes: variacoesSchema.optional(),
+  /**
+   * Estoque por combinação de opções ("preta / 40": 2). Quando vem, a rota
+   * regrava `quantidade` com a soma (`quantidadeDoEstoque`) — o número do
+   * produto nunca diverge do das variações.
+   */
+  estoque_variantes: estoqueVariantesSchema.optional(),
+  /**
+   * Link de pagamento do produto (migration 0580). Só https: vai ao cliente
+   * pelo WhatsApp em nome da loja. `null` apaga.
+   */
+  link_pagamento: z
+    .string()
+    .trim()
+    .max(2000)
+    .regex(/^https:\/\/\S+$/i, "o link precisa começar com https://")
+    .nullable()
+    .optional(),
+  /**
+   * Links de pagamento extras (migration 0582): cada um vai NO LUGAR do
+   * principal quando a `condicao` (texto livre, lido pelo agente) se aplica.
+   */
+  links_condicionais: linksCondicionaisSchema.optional(),
 });
 
 /** Tudo opcional: o PATCH muda o que veio e não encosta no resto. */
@@ -141,10 +194,18 @@ export interface Produto {
   imagem_url: string | null;
   /** Caminhos em `catalog-photos`, na ordem da tela (migration 0390). */
   fotos: string[];
+  /** Listas de opções por nome, com cor e foto por opção (migration 0579). */
+  variacoes: Variacao[];
+  /** Estoque por combinação de opções (migration 0579). Vazio = estoque só do produto. */
+  estoque_variantes: EstoqueVariante[];
+  /** Link de pagamento (https) do meio de pagamento da loja (migration 0580). */
+  link_pagamento: string | null;
+  /** Links de pagamento extras com condição (migration 0582). */
+  links_condicionais: LinkCondicional[];
   updated_at: string;
 }
 
 /** As colunas que a tela e a rota leem — uma lista, não duas. */
 export const COLUNAS_DO_PRODUTO =
   "id, codigo, nome, descricao, marca, categoria, preco_cents, moeda, custo_cents, " +
-  "controla_estoque, quantidade, ativo, origem, imagem_url, fotos, updated_at";
+  "controla_estoque, quantidade, ativo, origem, imagem_url, fotos, variacoes, estoque_variantes, link_pagamento, links_condicionais, updated_at";

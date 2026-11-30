@@ -80,3 +80,92 @@ describe("crm_search_products — preço na convenção da moeda", () => {
     expect(semNbsp(resultado.produtos[0]!.preco)).toBe("R$ 249,90");
   });
 });
+
+describe("crm_search_products — variações e categoria (migration 0579)", () => {
+  it("devolve as variações numa linha legível e a categoria", async () => {
+    const resultado = (await crmSearchProducts.handler(
+      { termo: "iphone", limite: 8, somente_disponiveis: true },
+      ctxCom([
+        {
+          ...PRODUTO_MXN,
+          categoria: "Celulares",
+          variacoes: [
+            { nome: "Modelo", opcoes: ["128 GB", "256 GB"] },
+            { nome: "Cor", opcoes: ["preto", "azul"] },
+          ],
+        },
+      ]),
+    )) as { produtos: Array<{ variacoes?: string; categoria?: string }> };
+
+    expect(resultado.produtos[0]!.variacoes).toBe("Modelo: 128 GB, 256 GB · Cor: preto, azul");
+    expect(resultado.produtos[0]!.categoria).toBe("Celulares");
+  });
+
+  it("com estoque por cor, o agente vê quanto há de cada uma", async () => {
+    const resultado = (await crmSearchProducts.handler(
+      { termo: "iphone", limite: 8, somente_disponiveis: true },
+      ctxCom([
+        {
+          ...PRODUTO_MXN,
+          controla_estoque: true,
+          quantidade: 5,
+          variacoes: [{ nome: "Cor", opcoes: ["preta", "vermelha"] }],
+          estoque_variantes: [
+            { opcoes: ["preta"], quantidade: 2 },
+            { opcoes: ["vermelha"], quantidade: 3 },
+          ],
+        },
+      ]),
+    )) as { produtos: Array<{ estoque_por_variacao?: string }> };
+
+    expect(resultado.produtos[0]!.estoque_por_variacao).toBe("preta: 2 · vermelha: 3");
+  });
+
+  it("com link de pagamento, o agente recebe o link como a loja colou; sem, o campo não aparece", async () => {
+    const comLink = (await crmSearchProducts.handler(
+      { termo: "iphone", limite: 8, somente_disponiveis: true },
+      ctxCom([{ ...PRODUTO_MXN, link_pagamento: "https://mpago.la/2xYz" }]),
+    )) as { produtos: Array<Record<string, unknown>> };
+    expect(comLink.produtos[0]!.link_pagamento).toBe("https://mpago.la/2xYz");
+
+    const semLink = (await crmSearchProducts.handler(
+      { termo: "iphone", limite: 8, somente_disponiveis: true },
+      ctxCom([{ ...PRODUTO_MXN, link_pagamento: null }]),
+    )) as { produtos: Array<Record<string, unknown>> };
+    expect(semLink.produtos[0]).not.toHaveProperty("link_pagamento");
+  });
+
+  it("links condicionais chegam ao agente com quando_enviar; item malformado é descartado", async () => {
+    const com = (await crmSearchProducts.handler(
+      { termo: "iphone", limite: 8, somente_disponiveis: true },
+      ctxCom([
+        {
+          ...PRODUTO_MXN,
+          link_pagamento: "https://mpago.la/principal",
+          links_condicionais: [
+            { nome: "Com frete", link: "https://mpago.la/frete", condicao: "fora de Cuité-PB" },
+            { nome: "Quebrado", link: "http://inseguro", condicao: "x" },
+          ],
+        },
+      ]),
+    )) as { produtos: Array<Record<string, unknown>> };
+    expect(com.produtos[0]!.links_condicionais).toEqual([
+      { nome: "Com frete", link: "https://mpago.la/frete", quando_enviar: "fora de Cuité-PB" },
+    ]);
+
+    const sem = (await crmSearchProducts.handler(
+      { termo: "iphone", limite: 8, somente_disponiveis: true },
+      ctxCom([{ ...PRODUTO_MXN, links_condicionais: [] }]),
+    )) as { produtos: Array<Record<string, unknown>> };
+    expect(sem.produtos[0]).not.toHaveProperty("links_condicionais");
+  });
+
+  it("sem variações (ou com formato estranho no banco), o campo não aparece", async () => {
+    const resultado = (await crmSearchProducts.handler(
+      { termo: "iphone", limite: 8, somente_disponiveis: true },
+      ctxCom([{ ...PRODUTO_MXN, variacoes: "lixo" }]),
+    )) as { produtos: Array<Record<string, unknown>> };
+
+    expect(resultado.produtos[0]).not.toHaveProperty("variacoes");
+  });
+});

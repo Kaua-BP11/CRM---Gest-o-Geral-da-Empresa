@@ -256,6 +256,14 @@ export const AGENT_TOOL_DEFS = {
           'código de um produto do catálogo (o `codigo` de crm_search_products) que tem `fotos`: ' +
             'as fotos dele vão junto, e o texto vira a legenda da primeira',
         ),
+      variacao: z
+        .string()
+        .max(120)
+        .optional()
+        .describe(
+          'junto com produto_codigo: a cor e/ou tamanho que a pessoa quer (ex.: "Preta / M" ou "Preta"). ' +
+            'Vai só a foto dessa combinação (veja `fotos_por_variacao` em crm_search_products)',
+        ),
     }),
   },
   update_lead_state: {
@@ -3131,7 +3139,7 @@ async function executarTurnoDoAgente(
     }),
     send_message: tool({
       ...AGENT_TOOL_DEFS.send_message,
-      execute: async ({ body, produto_codigo }) => {
+      execute: async ({ body, produto_codigo, variacao }) => {
         // CORPO VAZIO NÃO SAI. Medido ao vivo (2026-09-19): o `gpt-4o-mini`
         // chamou `send_message` várias vezes com corpo que virou vazio e o
         // WhatsApp do cliente recebeu bolhas em branco. O schema garante
@@ -3223,6 +3231,7 @@ async function executarTurnoDoAgente(
             tenantId,
             conversationId: input.conversationId,
             codigo: produto_codigo,
+            ...(variacao ? { variacao } : {}),
           });
           if (!preparadas.ok) {
             return { ok: false, error: { code: preparadas.code, message: preparadas.message } };

@@ -10,9 +10,12 @@ import {
   paginaDaUrl,
   PRODUTOS_POR_PAGINA,
   queryDaTela,
+  SEM_CATEGORIA,
   ultimaPagina,
 } from "@/lib/catalogo/busca-da-tela";
 import { BUCKET_DAS_FOTOS, fotoPertenceAoProduto } from "@/lib/catalogo/fotos";
+import { linkDoCatalogo } from "@/lib/catalogo/publico";
+import { env } from "@/lib/env";
 import { traduzir } from "@/lib/i18n/dicionario";
 import { COLUNAS_DO_PRODUTO, type Produto } from "@/lib/schemas/produtos";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -59,13 +62,34 @@ export default async function ProdutosPage({
   const busca = (parametros.busca ?? "").trim();
   const pagina = paginaDaUrl(parametros.pagina);
   const filtro = filtroDaBuscaDoCatalogo(busca);
+  const categoria = (parametros.categoria ?? "").trim();
 
   const supabase = await createClient();
+  // As categorias que a loja já usa: viram o filtro, os títulos da lista e a
+  // sugestão ao digitar. Falhar aqui não derruba a tela — só some o filtro.
+  const { data: categoriasDaLoja } = await supabase.rpc("fn_categorias_do_catalogo", {
+    p_org: activeOrg.orgId,
+  });
+  const categorias = ((categoriasDaLoja ?? []) as string[]).filter((c) => typeof c === "string");
+
+  // O link da vitrine pública (`/catalogo/<slug>`), para copiar e mandar.
+  const { data: daOrg } = await supabase.from("organizations").select("slug").eq("id", activeOrg.orgId).maybeSingle();
+  const slugDaLoja = (daOrg as { slug?: string | null } | null)?.slug ?? null;
+  const linkDaVitrine = slugDaLoja ? linkDoCatalogo(env.NEXT_PUBLIC_APP_URL, slugDaLoja) : null;
+
   const consultaDoCatalogo = (soContar: boolean) => {
-    const q = supabase
+    let q = supabase
       .from("catalog_products")
       .select(soContar ? "id" : COLUNAS_DO_PRODUTO, { count: "exact", head: soContar })
       .eq("organization_id", activeOrg.orgId);
+    if (categoria !== "" && categoria !== SEM_CATEGORIA) q = q.eq("categoria", categoria);
+    // "Sem categoria" é nulo OU texto vazio (a edição grava "" quando a pessoa
+    // apaga o campo). Os dois `or` viram UM só, aninhado: o filtro da busca
+    // também é um `or`, e o PostgREST não promete juntar dois parâmetros iguais.
+    const semCategoria = 'or(categoria.is.null,categoria.eq."")';
+    if (categoria === SEM_CATEGORIA) {
+      return q.or(filtro ? `and(${semCategoria},or(${filtro}))` : semCategoria.slice(3, -1));
+    }
     return filtro ? q.or(filtro) : q;
   };
 
@@ -75,7 +99,10 @@ export default async function ProdutosPage({
   // nada — o mesmo desfecho da rota e da busca de contatos. Ignorar o termo
   // mostraria o catálogo inteiro com a palavra na caixa: ruído que parece resposta.
   if (busca === "" || filtro !== null) {
+    // Por categoria primeiro: a tela mostra um título a cada categoria nova, e
+    // sem esta ordem o mesmo título apareceria várias vezes na página.
     const { data, count, error } = await consultaDoCatalogo(false)
+      .order("categoria", { ascending: true, nullsFirst: false })
       .order("ativo", { ascending: false })
       .order("nome")
       .order("id")
@@ -88,7 +115,7 @@ export default async function ProdutosPage({
     const alemDoFim = error?.code === FAIXA_ALEM_DO_FIM || (!error && pagina > 1 && (data ?? []).length === 0);
     if (alemDoFim) {
       const agora = error ? (await consultaDoCatalogo(true)).count : count;
-      redirect(`/app/products${queryDaTela(busca, ultimaPagina(agora ?? 0))}`);
+      redirect(`/app/products${queryDaTela(busca, ultimaPagina(agora ?? 0), categoria)}`);
     }
     // Erro do banco não vira "nenhum produto cadastrado": a tela de erro do app
     // diz que algo falhou, em vez de afirmar que o catálogo está vazio.
@@ -120,7 +147,10 @@ export default async function ProdutosPage({
       pagina={pagina}
       porPagina={PRODUTOS_POR_PAGINA}
       buscaInicial={busca}
+      categoriaInicial={categoria}
+      categorias={categorias}
       urlsDasFotos={urlsDasFotos}
+      linkDaVitrine={linkDaVitrine}
       podeEditar={podeEditar}
       textos={{
         titulo: t("Produtos"),

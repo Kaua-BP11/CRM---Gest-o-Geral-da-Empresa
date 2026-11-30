@@ -102,5 +102,7 @@ describe("voltar a uma página que existe", () => {
     expect(queryDaTela("  g17 ", 1)).toBe("?busca=g17");
     expect(queryDaTela("g17", 3)).toBe("?busca=g17&pagina=3");
     expect(queryDaTela("", 2)).toBe("?pagina=2");
+    expect(queryDaTela("g17", 2, "Camisetas")).toBe("?busca=g17&categoria=Camisetas&pagina=2");
+    expect(queryDaTela("", 1, "")).toBe("");
   });
 });

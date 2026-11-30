@@ -47641,4 +47641,310 @@ alter table public.campaign_recipients
     'failed','skipped','cancelled','opted_out','personal'
   ));
 
+
+-- ---- variações do produto no catálogo (migration 0579) ----
+alter table public.catalog_products
+  add column if not exists variacoes jsonb not null default '[]'::jsonb;
+
+alter table public.catalog_products
+  drop constraint if exists catalog_products_variacoes_lista;
+alter table public.catalog_products
+  add constraint catalog_products_variacoes_lista
+  check (jsonb_typeof(variacoes) = 'array' and jsonb_array_length(variacoes) <= 10);
+
+comment on column public.catalog_products.variacoes is
+  'Lista de {nome, opcoes[], cores?, fotos?} (ex.: [{"nome":"Cor","opcoes":["preta","vermelha"],"cores":{"preta":"#111111"}}]). Formato validado por lib/catalogo/variacoes.ts. O preço é do produto.';
+
+-- Estoque por combinação de opções: [{"opcoes":["preta","40"],"quantidade":2}].
+-- A rota regrava `quantidade` com a soma, então o número do produto (que o
+-- agente e a busca já leem) continua sendo o total.
+alter table public.catalog_products
+  add column if not exists estoque_variantes jsonb not null default '[]'::jsonb;
+
+alter table public.catalog_products
+  drop constraint if exists catalog_products_estoque_variantes_lista;
+alter table public.catalog_products
+  add constraint catalog_products_estoque_variantes_lista
+  check (jsonb_typeof(estoque_variantes) = 'array' and jsonb_array_length(estoque_variantes) <= 300);
+
+comment on column public.catalog_products.estoque_variantes is
+  'Estoque por combinação de opções das variações. Formato validado por lib/catalogo/variacoes.ts; quantidade do produto = soma.';
+
+-- Fotos: de 5 para 10 por produto — cada cor costuma ter a sua. O CHECK novo é
+-- mais largo que o antigo, então toda linha existente já o cumpre.
+alter table public.catalog_products
+  drop constraint if exists catalog_products_fotos_no_maximo_5;
+alter table public.catalog_products
+  drop constraint if exists catalog_products_fotos_no_maximo_10;
+alter table public.catalog_products
+  add constraint catalog_products_fotos_no_maximo_10 check (cardinality(fotos) <= 10);
+
+-- As categorias que a organização já usa, para a tela agrupar, filtrar e
+-- sugerir. Uma função porque o PostgREST não faz DISTINCT e a leitura das
+-- linhas inteiras para tirar o distinto esbarra no teto de linhas da API num
+-- catálogo grande. `security invoker`: a RLS de catalog_products continua
+-- valendo — quem não lê o catálogo da organização recebe lista vazia.
+create or replace function public.fn_categorias_do_catalogo(p_org uuid)
+returns setof text
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  select distinct categoria
+    from public.catalog_products
+   where organization_id = p_org
+     and categoria is not null
+     and btrim(categoria) <> ''
+   order by categoria;
+$$;
+
+revoke execute on function public.fn_categorias_do_catalogo(uuid) from public, anon;
+grant execute on function public.fn_categorias_do_catalogo(uuid) to authenticated, service_role;
+
+-- ---- link de pagamento do produto (migration 0580) ----
+alter table public.catalog_products
+  add column if not exists link_pagamento text;
+
+alter table public.catalog_products
+  drop constraint if exists catalog_products_link_pagamento_https;
+alter table public.catalog_products
+  add constraint catalog_products_link_pagamento_https
+  check (link_pagamento is null or (link_pagamento ~* '^https://[^[:space:]]+$' and length(link_pagamento) <= 2000));
+
+comment on column public.catalog_products.link_pagamento is
+  'Link de pagamento do produto (https), gerado no meio de pagamento da loja. O CRM não confere pagamento.';
+
+notify pgrst, 'reload schema';
+
+-- ---- links de pagamento condicionais (migration 0582) ----
+alter table public.catalog_products
+  add column if not exists links_condicionais jsonb not null default '[]'::jsonb;
+
+alter table public.catalog_products
+  drop constraint if exists catalog_products_links_condicionais_lista;
+alter table public.catalog_products
+  add constraint catalog_products_links_condicionais_lista
+  check (jsonb_typeof(links_condicionais) = 'array' and jsonb_array_length(links_condicionais) <= 10);
+
+comment on column public.catalog_products.links_condicionais is
+  'Links de pagamento extras [{nome, link (https), condicao}]. O agente envia um deles NO LUGAR do link principal quando a condição se aplica (0582).';
+
+notify pgrst, 'reload schema';
+
+-- ---- mensagens agendadas (migration 0581) ----
+-- ============================================================================
+-- 0581 — MENSAGENS AGENDADAS
+--
+-- Três tabelas, todas por organização:
+--
+--   scheduled_messages          o agendamento: número que envia, texto,
+--                               produtos, quando e se repete.
+--   scheduled_message_destinos  para quem: contato (pessoa do CRM) ou grupo do
+--                               WhatsApp (chat id @g.us do número escolhido).
+--   scheduled_message_envios    o recibo de cada destino em cada rodada. A
+--                               chave única (destino, rodada) é a idempotência:
+--                               a mesma rodada nunca sai duas vezes.
+--
+-- Quem envia é o cron `api/v1/cron/scheduled-messages` (service role), que
+-- abre as rodadas vencidas e manda um destino por vez, com 20–60 s de
+-- intervalo entre destinos para proteger o número.
+--
+-- Escrita pela tela exige papel `agent` (todo usuário que atende); os envios
+-- só o service role escreve.
+--
+-- Idempotente e aditiva.
+-- ============================================================================
+
+create table if not exists public.scheduled_messages (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  channel_session_id uuid not null references public.channel_sessions(id) on delete cascade,
+  created_by uuid references auth.users(id) on delete set null,
+
+  titulo text not null,
+  texto text,
+  produto_ids uuid[] not null default '{}',
+
+  repeticao text not null default 'nenhuma',
+  dias_semana smallint[] not null default '{}',
+  hora text not null,
+  fuso text not null default 'America/Sao_Paulo',
+  primeiro_envio_em timestamptz not null,
+  proximo_envio_em timestamptz,
+  ultimo_envio_em timestamptz,
+  rodadas integer not null default 0,
+
+  status text not null default 'ativo',
+
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+
+  constraint scheduled_messages_titulo_len check (length(btrim(titulo)) between 1 and 120),
+  constraint scheduled_messages_texto_len check (texto is null or length(texto) <= 4000),
+  constraint scheduled_messages_tem_conteudo check (
+    (texto is not null and length(btrim(texto)) > 0) or cardinality(produto_ids) > 0
+  ),
+  constraint scheduled_messages_produtos_max check (cardinality(produto_ids) <= 10),
+  constraint scheduled_messages_repeticao check (repeticao in ('nenhuma','diaria','semanal','mensal')),
+  constraint scheduled_messages_dias check (
+    dias_semana <@ array[0,1,2,3,4,5,6]::smallint[]
+    and (repeticao <> 'semanal' or cardinality(dias_semana) > 0)
+  ),
+  constraint scheduled_messages_hora check (hora ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
+  constraint scheduled_messages_status check (status in ('ativo','pausado','concluido','cancelado'))
+);
+
+create index if not exists scheduled_messages_vencidos_idx
+  on public.scheduled_messages (proximo_envio_em)
+  where status = 'ativo';
+create index if not exists scheduled_messages_org_idx
+  on public.scheduled_messages (organization_id, created_at desc);
+
+create table if not exists public.scheduled_message_destinos (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  scheduled_message_id uuid not null references public.scheduled_messages(id) on delete cascade,
+  tipo text not null,
+  contact_id uuid references public.contacts(id) on delete cascade,
+  group_chat_id text,
+  nome text not null default '',
+  created_at timestamptz not null default now(),
+
+  constraint scheduled_message_destinos_tipo check (
+    (tipo = 'contato' and contact_id is not null and group_chat_id is null)
+    or (tipo = 'grupo' and group_chat_id ~ '^[0-9-]+@g\.us$' and contact_id is null)
+  )
+);
+
+create unique index if not exists scheduled_message_destinos_contato_key
+  on public.scheduled_message_destinos (scheduled_message_id, contact_id) where tipo = 'contato';
+create unique index if not exists scheduled_message_destinos_grupo_key
+  on public.scheduled_message_destinos (scheduled_message_id, group_chat_id) where tipo = 'grupo';
+
+create table if not exists public.scheduled_message_envios (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  scheduled_message_id uuid not null references public.scheduled_messages(id) on delete cascade,
+  destino_id uuid references public.scheduled_message_destinos(id) on delete set null,
+  destino_nome text not null default '',
+  rodada_em timestamptz not null,
+  enviar_apos timestamptz not null,
+  status text not null default 'pendente',
+  mensagens integer not null default 0,
+  erro text,
+  tentado_em timestamptz,
+  concluido_em timestamptz,
+  created_at timestamptz not null default now(),
+
+  constraint scheduled_message_envios_status check (status in ('pendente','enviando','enviado','falhou','pulado'))
+);
+
+create unique index if not exists scheduled_message_envios_rodada_key
+  on public.scheduled_message_envios (destino_id, rodada_em);
+create index if not exists scheduled_message_envios_fila_idx
+  on public.scheduled_message_envios (enviar_apos)
+  where status = 'pendente';
+create index if not exists scheduled_message_envios_agendamento_idx
+  on public.scheduled_message_envios (scheduled_message_id, rodada_em desc);
+
+-- ─── RLS ─────────────────────────────────────────────────────────────────────
+
+alter table public.scheduled_messages enable row level security;
+alter table public.scheduled_message_destinos enable row level security;
+alter table public.scheduled_message_envios enable row level security;
+
+drop policy if exists scheduled_messages_select on public.scheduled_messages;
+create policy scheduled_messages_select on public.scheduled_messages
+  for select using (
+    (organization_id in (select public.fn_user_org_ids())) or (select public.fn_is_platform_admin())
+  );
+drop policy if exists scheduled_messages_insert on public.scheduled_messages;
+create policy scheduled_messages_insert on public.scheduled_messages
+  for insert with check (
+    (select public.fn_is_platform_admin_full())
+    or ((organization_id in (select public.fn_user_org_ids()))
+        and public.fn_role_at_least(organization_id, 'agent'))
+  );
+drop policy if exists scheduled_messages_update on public.scheduled_messages;
+create policy scheduled_messages_update on public.scheduled_messages
+  for update using (
+    (select public.fn_is_platform_admin_full())
+    or ((organization_id in (select public.fn_user_org_ids()))
+        and public.fn_role_at_least(organization_id, 'agent'))
+  )
+  with check (
+    (select public.fn_is_platform_admin_full())
+    or ((organization_id in (select public.fn_user_org_ids()))
+        and public.fn_role_at_least(organization_id, 'agent'))
+  );
+drop policy if exists scheduled_messages_delete on public.scheduled_messages;
+create policy scheduled_messages_delete on public.scheduled_messages
+  for delete using (
+    (select public.fn_is_platform_admin_full())
+    or ((organization_id in (select public.fn_user_org_ids()))
+        and public.fn_role_at_least(organization_id, 'agent'))
+  );
+
+drop policy if exists scheduled_message_destinos_select on public.scheduled_message_destinos;
+create policy scheduled_message_destinos_select on public.scheduled_message_destinos
+  for select using (
+    (organization_id in (select public.fn_user_org_ids())) or (select public.fn_is_platform_admin())
+  );
+drop policy if exists scheduled_message_destinos_insert on public.scheduled_message_destinos;
+create policy scheduled_message_destinos_insert on public.scheduled_message_destinos
+  for insert with check (
+    (select public.fn_is_platform_admin_full())
+    or ((organization_id in (select public.fn_user_org_ids()))
+        and public.fn_role_at_least(organization_id, 'agent'))
+  );
+drop policy if exists scheduled_message_destinos_delete on public.scheduled_message_destinos;
+create policy scheduled_message_destinos_delete on public.scheduled_message_destinos
+  for delete using (
+    (select public.fn_is_platform_admin_full())
+    or ((organization_id in (select public.fn_user_org_ids()))
+        and public.fn_role_at_least(organization_id, 'agent'))
+  );
+
+-- Envios: leitura pela organização; escrita só pelo service role (sem policy
+-- de escrita para os papéis do PostgREST). A exceção é o cancelamento pela
+-- tela, que marca os pendentes como `pulado` — por isso o UPDATE para `agent`.
+drop policy if exists scheduled_message_envios_select on public.scheduled_message_envios;
+create policy scheduled_message_envios_select on public.scheduled_message_envios
+  for select using (
+    (organization_id in (select public.fn_user_org_ids())) or (select public.fn_is_platform_admin())
+  );
+drop policy if exists scheduled_message_envios_update on public.scheduled_message_envios;
+create policy scheduled_message_envios_update on public.scheduled_message_envios
+  for update using (
+    (select public.fn_is_platform_admin_full())
+    or ((organization_id in (select public.fn_user_org_ids()))
+        and public.fn_role_at_least(organization_id, 'agent'))
+  )
+  with check (
+    (select public.fn_is_platform_admin_full())
+    or ((organization_id in (select public.fn_user_org_ids()))
+        and public.fn_role_at_least(organization_id, 'agent'))
+  );
+
+grant select, insert, update, delete on public.scheduled_messages to authenticated;
+grant select, insert, delete on public.scheduled_message_destinos to authenticated;
+grant select, update on public.scheduled_message_envios to authenticated;
+grant all on public.scheduled_messages, public.scheduled_message_destinos, public.scheduled_message_envios to service_role;
+revoke all on public.scheduled_messages, public.scheduled_message_destinos, public.scheduled_message_envios from anon;
+
+comment on table public.scheduled_messages is
+  'Mensagens agendadas (0581): texto e/ou produtos para grupos ou contatos, uma vez ou repetindo.';
+comment on table public.scheduled_message_envios is
+  'Recibo por destino e rodada da mensagem agendada. Único (destino_id, rodada_em) = a mesma rodada nunca sai duas vezes.';
+
+notify pgrst, 'reload schema';
+
+-- ---- pedidos do catálogo público (migration 0583) ----
+alter table public.orders
+  drop constraint if exists orders_external_provider_check;
+alter table public.orders
+  add constraint orders_external_provider_check
+  check (external_provider = any (array['nuvemshop'::text, 'vtex'::text, 'shopify'::text, 'catalogo'::text]));
+
 notify pgrst, 'reload schema';

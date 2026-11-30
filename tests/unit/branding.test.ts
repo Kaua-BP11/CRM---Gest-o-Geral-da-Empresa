@@ -825,6 +825,12 @@ const HOSTS_DECLARADOS: Record<string, EntradaDeHost> = {
     motivo:
       "link de mapa que `lib/messaging/localizacao.ts` monta com as coordenadas do pino que o CLIENTE mandou pelo WhatsApp: é o que o atendente toca para ver o endereço de entrega e o que o agente lê. O código não chama o host; o celular abre o app de mapas. Trocar pelo domínio do revendedor não abriria mapa nenhum.",
   },
+  // ── vitrine pública: o CEP do comprador vira rua, bairro e cidade ──
+  "viacep.com.br": {
+    categoria: "FORNECEDOR",
+    motivo:
+      "consulta pública de CEP feita pelo NAVEGADOR do comprador na vitrine (`app/catalogo/[loja]/_vitrine.tsx`) para preencher rua, bairro, cidade e UF. Sem chave nem credencial; falhou, o comprador digita. O endereço é do serviço, não nosso — revendedor nenhum o troca.",
+  },
   // ── empresas e pessoas (metade B2B do #1621): consulta de CNPJ ──
   "brasilapi.com.br": {
     categoria: "FORNECEDOR",

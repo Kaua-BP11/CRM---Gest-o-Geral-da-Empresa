@@ -15,6 +15,7 @@
  * arquivo em vez de encher a cota de Storage do cliente com duplicatas.
  */
 import { BUCKET_DAS_FOTOS, fotoPertenceAoProduto, mimeDaFoto } from '@/lib/catalogo/fotos';
+import { fotosDaVariacao, lerEstoqueVariantes, lerVariacoes } from '@/lib/catalogo/variacoes';
 import { createAdminClient } from '@/lib/supabase/admin';
 
 import type { Queryable } from '../queue/queue';
@@ -68,10 +69,15 @@ export type FotosPreparadas =
 export async function prepararFotosDoProduto(
   db: Queryable,
   copiar: CopiarFoto,
-  input: { tenantId: string; conversationId: string; codigo: string },
+  input: { tenantId: string; conversationId: string; codigo: string; variacao?: string },
 ): Promise<FotosPreparadas> {
-  const { rows } = await db.query<{ id: string; fotos: string[] | null }>(
-    'select id, fotos from catalog_products where organization_id = $1 and codigo = $2 and ativo',
+  const { rows } = await db.query<{
+    id: string;
+    fotos: string[] | null;
+    variacoes?: unknown;
+    estoque_variantes?: unknown;
+  }>(
+    'select id, fotos, variacoes, estoque_variantes from catalog_products where organization_id = $1 and codigo = $2 and ativo',
     [input.tenantId, input.codigo.trim()],
   );
   const produto = rows[0];
@@ -86,9 +92,21 @@ export async function prepararFotosDoProduto(
   }
   // Só caminho que é DESTE produto: a linha é gravável pelo PostgREST e a cópia
   // é por service role — sem o filtro, sairia foto de outra organização.
-  const deste = (produto.fotos ?? []).filter((c) =>
+  const todas = (produto.fotos ?? []).filter((c) =>
     fotoPertenceAoProduto(c, input.tenantId, produto.id),
   );
+  // Com `variacao` ("Preta / M"), só a foto daquela combinação — a que a loja
+  // vinculou no cadastro. Nada vinculado (ou variação que não casa): as fotos
+  // do produto, como sem `variacao`.
+  const daVariacao =
+    input.variacao && input.variacao.trim() !== ''
+      ? fotosDaVariacao(
+          lerVariacoes(produto.variacoes),
+          lerEstoqueVariantes(produto.estoque_variantes),
+          input.variacao,
+        ).filter((c) => todas.includes(c))
+      : [];
+  const deste = daVariacao.length > 0 ? daVariacao : todas;
   const fotos: FotoParaEnvio[] = [];
   for (const origem of deste) {
     const destino = `${input.tenantId}/${input.conversationId}/catalogo-${origem.split('/').pop()}`;

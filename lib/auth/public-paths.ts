@@ -186,6 +186,12 @@ export const PUBLIC_PATHS: RegExp[] = [
   // dois nomes de propósito: `/^\/legal/` deixaria qualquer sub-path futuro
   // nascer público de carona.
   /^\/legal\/(terms|privacy)$/,
+  // CATÁLOGO PÚBLICO DA LOJA (vitrine). Quem abre é o cliente da loja, pelo
+  // link que o agente mandou no WhatsApp — nunca tem sessão nossa. A página lê
+  // só produtos ATIVOS da organização do slug, por service role, sem custo,
+  // código nem quantidade (`lib/catalogo/publico-servidor.ts`). Ancorado num
+  // segmento só, no formato do slug: nenhum sub-path nasce público de carona.
+  /^\/catalogo\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/,
 ];
 
 export function isPublicPath(pathname: string): boolean {

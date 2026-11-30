@@ -15,12 +15,41 @@ const CONVERSA = "cccccccc-0000-4000-8000-000000000001";
 const CAPA = `${ORG}/${PRODUTO}/11111111-2222-4333-8444-555555555555.jpg`;
 const SEGUNDA = `${ORG}/${PRODUTO}/66666666-7777-4888-8999-000000000000.png`;
 
-function banco(linha: { id: string; fotos: string[] | null } | null) {
+function banco(linha: { id: string; fotos: string[] | null; variacoes?: unknown; estoque_variantes?: unknown } | null) {
   const query = vi.fn(async (_sql: string, _valores: unknown[]) => ({ rows: linha ? [linha] : [] }));
   return { db: { query } as never, query };
 }
 
 describe("prepararFotosDoProduto — a foto do catálogo vai para a pasta da conversa", () => {
+  it("com `variacao`, só a foto vinculada àquela cor e tamanho", async () => {
+    const { db } = banco({
+      id: PRODUTO,
+      fotos: [CAPA, SEGUNDA],
+      variacoes: [
+        { nome: "Cor", opcoes: ["Preta", "Rosé"] },
+        { nome: "Tamanho", opcoes: ["P", "M"] },
+      ],
+      estoque_variantes: [
+        { opcoes: ["Preta", "P"], quantidade: 1 },
+        { opcoes: ["Rosé", "M"], quantidade: 1, foto: SEGUNDA },
+      ],
+    });
+    const copiar = vi.fn(async () => true);
+    const r = await prepararFotosDoProduto(db, copiar, {
+      tenantId: ORG,
+      conversationId: CONVERSA,
+      codigo: "CJ1",
+      variacao: "rosé / M",
+    });
+    expect(copiar.mock.calls.map((c) => c[0])).toEqual([SEGUNDA]);
+    expect(r).toMatchObject({ ok: true, tinha: 1 });
+
+    // Combinação sem foto vinculada: vão as fotos do produto, como antes.
+    copiar.mockClear();
+    await prepararFotosDoProduto(db, copiar, { tenantId: ORG, conversationId: CONVERSA, codigo: "CJ1", variacao: "Preta / P" });
+    expect(copiar.mock.calls.map((c) => c[0])).toEqual([CAPA, SEGUNDA]);
+  });
+
   it("copia cada foto para whatsapp-media/<org>/<conversa>/, na ordem da tela", async () => {
     const { db, query } = banco({ id: PRODUTO, fotos: [CAPA, SEGUNDA] });
     const copiar = vi.fn(async () => true);
